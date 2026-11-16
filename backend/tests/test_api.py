@@ -127,6 +127,11 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(revisions[0]["subject"], "Initial subject")
         self.assertEqual(revisions[1]["subject"], "Updated subject")
 
+    def test_readiness_checks_database(self):
+        response = self.client.get("/api/ready")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["database"], "connected")
+
     def test_contact_requires_auth(self):
         response = self.client.post("/api/messages", json={})
         self.assertEqual(response.status_code, 401)
