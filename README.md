@@ -74,7 +74,7 @@ Import the private GitHub repository as a new Vercel project and set Root Direct
 - `APP_ENV=production`
 - `FRONTEND_ORIGINS`: the exact origin of your Cloudflare Pages website, for example `https://your-project.pages.dev`.
 
-Use `/api/health` on your deployed Vercel domain to check the API; it should return `{"status":"ok","service":"project-nest"}`. Don't expose or commit your database password. For production deployment run migrations, not manual `db.create_all()` schema changes.
+Use `/api/health` on your deployed Vercel domain to check the API; it should return `{"status":"ok","service":"project-nest"}`. Use `/api/ready` to confirm the PostgreSQL connection: it returns HTTP 200 with `{"status":"ok","database":"connected"}` when healthy, or HTTP 503 when the database is unreachable. Don't expose or commit your database password. For production deployment run migrations, not manual `db.create_all()` schema changes.
 
 ### Cloudflare Pages Vue frontend
 
