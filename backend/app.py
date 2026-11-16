@@ -183,6 +183,8 @@ def create_app(test_config=None):
     database_url = os.getenv("DATABASE_URL", "").strip()
     if environment == "production" and not database_url:
         raise RuntimeError("Set DATABASE_URL to a PostgreSQL connection string before deployment.")
+    if environment == "production" and not database_url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+        raise RuntimeError("Production requires a PostgreSQL DATABASE_URL.")
     database_url = database_url or "sqlite:///project_nest.db"
     if database_url.startswith("postgres://"):
         database_url = "postgresql+psycopg://" + database_url[len("postgres://"):]
@@ -197,6 +199,14 @@ def create_app(test_config=None):
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JSON_SORT_KEYS=False,
     )
+    if environment == "production":
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {
+            "pool_size": 1,
+            "max_overflow": 0,
+            "pool_pre_ping": True,
+            "pool_recycle": 180,
+            "connect_args": {"prepare_threshold": None, "sslmode": "require"},
+        }
     if test_config:
         app.config.update(test_config)
     db.init_app(app)
