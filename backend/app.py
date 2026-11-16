@@ -11,7 +11,8 @@ from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv()
@@ -223,6 +224,14 @@ def create_app(test_config=None):
     @app.get("/api/health")
     def health():
         return jsonify({"status": "ok", "service": "project-nest"})
+
+    @app.get("/api/ready")
+    def ready():
+        try:
+            db.session.execute(text("SELECT 1"))
+        except SQLAlchemyError:
+            return jsonify({"status": "unavailable", "database": "disconnected"}), 503
+        return jsonify({"status": "ok", "database": "connected"})
 
     @app.post("/api/auth/register")
     def register():
