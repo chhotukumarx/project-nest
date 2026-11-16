@@ -179,7 +179,11 @@ def update_project(project, data):
 
 def create_app(test_config=None):
     app = Flask(__name__)
-    database_url = os.getenv("DATABASE_URL", "").strip() or "sqlite:///project_nest.db"
+    environment = os.getenv("APP_ENV", "development")
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if environment == "production" and not database_url:
+        raise RuntimeError("Set DATABASE_URL to a PostgreSQL connection string before deployment.")
+    database_url = database_url or "sqlite:///project_nest.db"
     if database_url.startswith("postgres://"):
         database_url = "postgresql+psycopg://" + database_url[len("postgres://"):]
     elif database_url.startswith("postgresql://"):
@@ -198,8 +202,9 @@ def create_app(test_config=None):
     db.init_app(app)
     allowed_origins = [s.strip() for s in os.getenv("FRONTEND_ORIGINS", "http://localhost:5173").split(",") if s.strip()]
     CORS(app, resources={r"/api/*": {"origins": allowed_origins}})
-    with app.app_context():
-        db.create_all()
+    if environment != "production":
+        with app.app_context():
+            db.create_all()
 
     @app.before_request
     def bind_app():
