@@ -1,4 +1,3 @@
-"""Project Nest: compact Flask API with SQLAlchemy and server-enforced roles."""
 import getpass
 import os
 import re
@@ -61,8 +60,11 @@ class Message(db.Model):
     description = db.Column(db.Text, nullable=False)
     reasons = db.Column(db.JSON, nullable=False, default=list)
     status = db.Column(db.String(20), nullable=False, default="new")
+    hidden_by_user = db.Column(db.Boolean, nullable=False, default=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     author = db.relationship("User", lazy="joined")
+    revisions = db.relationship("MessageRevision", back_populates="message", order_by="MessageRevision.version")
 
     def as_dict(self):
         return {
@@ -70,7 +72,43 @@ class Message(db.Model):
             "email": self.author.email, "subject": self.subject,
             "description": self.description, "reasons": self.reasons,
             "status": self.status, "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
+            "hidden_by_user": self.hidden_by_user,
         }
+
+
+class MessageRevision(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    message_id = db.Column(db.Integer, db.ForeignKey("message.id"), nullable=False, index=True)
+    version = db.Column(db.Integer, nullable=False)
+    subject = db.Column(db.String(160), nullable=False)
+    description = db.Column(db.Text, nullable=False)
+    reasons = db.Column(db.JSON, nullable=False)
+    saved_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    message = db.relationship("Message", back_populates="revisions")
+    __table_args__ = (db.UniqueConstraint("message_id", "version"),)
+
+    def as_dict(self):
+        return {
+            "id": self.id, "message_id": self.message_id, "version": self.version,
+            "subject": self.subject, "description": self.description,
+            "reasons": self.reasons, "saved_at": self.saved_at.isoformat(),
+        }
+
+
+def validate_message_data(data):
+    subject = str(data.get("subject", "")).strip()
+    description = str(data.get("description", "")).strip()
+    reasons = data.get("reasons", [])
+    if not 3 <= len(subject) <= 160 or not 10 <= len(description) <= 3000:
+        return None, "Subject must be 3–160 characters and description 10–3000 characters."
+    if not isinstance(reasons, list) or not reasons or len(reasons) > len(REASONS) or any(not isinstance(r, str) or r not in REASONS for r in reasons):
+        return None, "Select at least one valid contact reason."
+    return {
+        "subject": subject,
+        "description": description,
+        "reasons": list(dict.fromkeys(reasons)),
+    }, None
 
 
 def response_error(message, status=400):
@@ -260,25 +298,69 @@ def create_app(test_config=None):
         if request.method == "GET":
             query = select(Message).order_by(Message.id.desc())
             if user.role != "admin":
-                query = query.where(Message.user_id == user.id)
+                query = query.where(Message.user_id == user.id, Message.hidden_by_user.is_(False))
             rows = db.session.scalars(query).all()
             return jsonify({"messages": [row.as_dict() for row in rows]})
-        data = request.get_json(silent=True) or {}
-        subject = str(data.get("subject", "")).strip()
-        description = str(data.get("description", "")).strip()
-        reasons = data.get("reasons", [])
-        if not 3 <= len(subject) <= 160 or not 10 <= len(description) <= 3000:
-            return response_error("Subject must be 3–160 characters and description 10–3000 characters.")
-        if not isinstance(reasons, list) or not reasons or len(reasons) > len(REASONS) or any(r not in REASONS for r in reasons):
-            return response_error("Select at least one valid contact reason.")
-        message = Message(user_id=user.id, subject=subject, description=description, reasons=list(dict.fromkeys(reasons)))
+        values, error = validate_message_data(request.get_json(silent=True) or {})
+        if error:
+            return response_error(error)
+        message = Message(user_id=user.id, **values)
         db.session.add(message)
+        db.session.flush()
+        db.session.add(MessageRevision(message_id=message.id, version=1, **values))
         db.session.commit()
         return jsonify({"message": message.as_dict()}), 201
 
+    @app.put("/api/messages/<int:message_id>")
+    @authenticated()
+    def update_message(message_id):
+        message = db.session.get(Message, message_id)
+        if not message:
+            return response_error("Message not found.", 404)
+        if message.user_id != g.current_user.id or message.hidden_by_user:
+            return response_error("You cannot edit this message.", 403)
+        values, error = validate_message_data(request.get_json(silent=True) or {})
+        if error:
+            return response_error(error)
+        if all(getattr(message, key) == value for key, value in values.items()):
+            return jsonify({"message": message.as_dict()})
+        for key, value in values.items():
+            setattr(message, key, value)
+        message.updated_at = datetime.now(timezone.utc)
+        current_version = db.session.scalar(
+            select(db.func.max(MessageRevision.version)).where(MessageRevision.message_id == message.id)
+        ) or 0
+        db.session.add(MessageRevision(message_id=message.id, version=current_version + 1, **values))
+        db.session.commit()
+        return jsonify({"message": message.as_dict()})
+
+    @app.delete("/api/messages/<int:message_id>")
+    @authenticated()
+    def hide_message(message_id):
+        message = db.session.get(Message, message_id)
+        if not message:
+            return response_error("Message not found.", 404)
+        if message.user_id != g.current_user.id:
+            return response_error("You cannot delete this message.", 403)
+        message.hidden_by_user = True
+        message.updated_at = datetime.now(timezone.utc)
+        db.session.commit()
+        return "", 204
+
+    @app.get("/api/messages/<int:message_id>/history")
+    @authenticated(admin=True)
+    def message_history(message_id):
+        message = db.session.get(Message, message_id)
+        if not message:
+            return response_error("Message not found.", 404)
+        return jsonify({
+            "message_id": message.id,
+            "revisions": [revision.as_dict() for revision in message.revisions],
+        })
+
     @app.patch("/api/messages/<int:message_id>")
     @authenticated(admin=True)
-    def edit_message(message_id):
+    def edit_message_status(message_id):
         message = db.session.get(Message, message_id)
         if not message:
             return response_error("Message not found.", 404)
@@ -291,7 +373,6 @@ def create_app(test_config=None):
 
     @app.cli.command("create-admin")
     def create_admin():
-        """Create an admin account from the trusted server CLI."""
         email = click.prompt("Admin email").strip().lower()
         if not EMAIL_RE.fullmatch(email):
             raise click.ClickException("Invalid email.")
